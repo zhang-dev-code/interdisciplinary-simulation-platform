@@ -1,0 +1,14 @@
+# Godot 导入缓存与导出产物
+.godot/
+*.tmp
+*.import
+# 前端导出产物
+*.exe
+*.pck
+# 后端运行产物
+__pycache__/
+*.pyc
+# 系统文件
+Thumbs.db
+Desktop.ini
+.DS_Store
