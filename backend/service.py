@@ -12573,7 +12573,29 @@ def _clamp_param(model_id: str, key: str, value: float) -> float:
     return value
 
 
-def run_coupled(workflow: list, params: dict) -> dict:
+def _tu(lang: str, key: str) -> str:
+    d = TEXTS.get(key, {})
+    return d.get(lang, d.get("zh", key))
+
+
+def _uses_for(lang: str, cat: str) -> list:
+    if lang == "zh":
+        return CATEGORY_USES.get(cat, DEFAULT_USES)
+    d = USES_I18N.get(cat) or USES_I18N.get("_default", {})
+    return d.get(lang) or d.get("en") or []
+
+
+def _cpl(cid: str, lang: str, field: str) -> str:
+    if lang == "zh":
+        return ""
+    d = COUPLINGS_I18N.get(cid, {})
+    row = d.get(lang) or d.get("en")
+    if row:
+        return row.get(field, "")
+    return ""
+
+
+def run_coupled(workflow: list, params: dict, lang: str = "zh") -> dict:
     relevant = [c for c in COUPLINGS
                 if c["source"]["model"] in workflow and c["target"]["model"] in workflow]
     base = {mid: dict(params.get(mid, {})) for mid in workflow}
@@ -12618,8 +12640,8 @@ def run_coupled(workflow: list, params: dict) -> dict:
         base[dst_m][link["target_param"]] = _clamp_param(dst_m, link["target_param"], converted)
         used_targets.add((dst_m, link["target_param"]))
         auto_applied.append({
-            "name": "自动关联",
-            "desc": "%s 的输出「%s」传递给 %s 的参数「%s」（同物理量 %s，值 %.4g）" % (
+            "name": _tu(lang, "auto_name"),
+            "desc": _tu(lang, "auto_desc") % (
                 src_m, link["source_output"], dst_m, link["target_param"], link["family"], converted),
             "target_param": link["target_param"],
             "final_delta": round(converted, 4),
@@ -12633,7 +12655,8 @@ def run_coupled(workflow: list, params: dict) -> dict:
                        "points": pts, "series": meta["series"]})
     for c in relevant:
         coupling_report.append({
-            "name": c["name"], "desc": c["desc"],
+            "name": _cpl(c["id"], lang, "name") or c["name"],
+            "desc": _cpl(c["id"], lang, "desc") or c["desc"],
             "target_param": c["target"]["param"],
             "final_delta": round(deltas[c["id"]], 4),
         })
@@ -12642,17 +12665,17 @@ def run_coupled(workflow: list, params: dict) -> dict:
     # 耦合总结
     parts = []
     for c in relevant:
-        parts.append("「%s」：%s（参数 %s 最终调整 %.4g）" % (c["name"], c["desc"], c["target"]["param"], deltas[c["id"]]))
+        parts.append("「%s」：%s" % (_cpl(c["id"], lang, "name") or c["name"], _cpl(c["id"], lang, "desc") or c["desc"]) + (_tu(lang, "cpl_part") % (c["target"]["param"], deltas[c["id"]])))
     for a in auto_applied:
         parts.append("「%s」：%s" % (a["name"], a["desc"]))
     uses = []
     for mid in workflow:
         cat = MODEL_CATEGORY.get(mid, "")
-        for u in CATEGORY_USES.get(cat, DEFAULT_USES):
+        for u in _uses_for(lang, cat):
             if u not in uses:
                 uses.append(u)
     total_links = len(relevant) + len(auto_applied)
-    explanation = "本次为 %d 个模型的学科交叉联合仿真，共 %d 组协同关系生效：%s" % (len(workflow), total_links, "；".join(parts)) if parts else ""
+    explanation = _tu(lang, "coupled_explain") % (len(workflow), total_links, "；".join(parts)) if parts else ""
     return {
         "status": "ok",
         "panels": panels,
@@ -12695,7 +12718,7 @@ CATEGORY_USES = {
 DEFAULT_USES = ["趋势预测", "参数敏感性分析", "方案对比"]
 
 
-def _build_conclusion(model_id: str, x_label: str, series: list, points: list) -> dict:
+def _build_conclusion(model_id: str, x_label: str, series: list, points: list, lang: str = "zh") -> dict:
     shape = "稳定"
     first = last = peak = trough = 0.0
     if len(points) >= 3 and series:
@@ -12716,18 +12739,53 @@ def _build_conclusion(model_id: str, x_label: str, series: list, points: list) -
             shape = "持续下降"
         elif abs(last - first) < 0.02 * span:
             shape = "趋于稳定（收敛）"
+    if lang != "zh":
+        shape = {"周期性振荡": "shape_osc", "持续上升": "shape_rise",
+                 "持续下降": "shape_fall", "趋于稳定（收敛）": "shape_converge",
+                 "稳定": "shape_stable"}.get(shape, "shape_stable")
+        shape = _tu(lang, shape)
     label = series[0]["label"] if series else "结果"
-    explanation = ("曲线显示「%s」随「%s」呈%s趋势；起点 %.3g，终点 %.3g，"
-                   "全程最高 %.3g、最低 %.3g。") % (label, x_label, shape, first, last, peak, trough)
+    if lang != "zh" and shape in ("稳定", "周期性振荡", "持续上升", "持续下降", "趋于稳定（收敛）"):
+        shape = _tu(lang, {"稳定": "shape_stable", "周期性振荡": "shape_osc", "持续上升": "shape_rise",
+                           "持续下降": "shape_fall", "趋于稳定（收敛）": "shape_converge"}[shape])
+    explanation = _tu(lang, "explanation") % (label, x_label, shape, first, last, peak, trough)
     if series and len(series) > 1:
-        explanation += ("该仿真共包含 %d 条相关曲线，可对比它们之间的联动关系。" % len(series))
-    uses = CATEGORY_USES.get(MODEL_CATEGORY.get(model_id, ""), DEFAULT_USES)
+        explanation += ((" " if lang not in ("zh", "ja", "ko") else "") + (_tu(lang, "multi_series") % len(series)))
+    uses = _uses_for(lang, MODEL_CATEGORY.get(model_id, ""))
     return {"explanation": explanation, "uses": uses}
 
 
+def _apply_label_map(obj, lm):
+    """递归将 obj 中字符串里的中文标签按 lm 替换（长词优先）。"""
+    if not lm:
+        return obj
+    keys = sorted(lm.keys(), key=len, reverse=True)
+
+    def rep(s):
+        if isinstance(s, str):
+            for k in keys:
+                if k in s:
+                    s = s.replace(k, lm[k])
+        return s
+
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k in ("explanation", "x_label", "label", "desc", "name", "unit") and isinstance(v, str):
+                out[k] = rep(v)
+            elif isinstance(v, (dict, list)):
+                out[k] = _apply_label_map(v, lm)
+            else:
+                out[k] = v
+        return out
+    if isinstance(obj, list):
+        return [_apply_label_map(v, lm) for v in obj]
+    return obj
 def run_workflow(body: dict) -> dict:
     workflow = body.get("workflow", [])
     params = body.get("parameters", {})
+    lang = str(body.get("lang", "zh"))
+    lm = body.get("label_map", {})
     if workflow == ["gmat_orbit", "nrlmsis", "drag"]:
         gp = params.get("gmat_orbit", {})
         np_ = params.get("nrlmsis", {})
@@ -12751,7 +12809,7 @@ def run_workflow(body: dict) -> dict:
                 "vx": p["vx_kms"] * 1000.0, "vy": p["vy_kms"] * 1000.0, "vz": p["vz_kms"] * 1000.0,
                 "alt_km": p["alt_km"], "rho": p["rho"], "drag_m_s2": p["drag_m_s2"],
             })
-        return {
+        return _apply_label_map({
             "status": "ok",
             "points": result_points,
             "x_label": "时间 (UTC)",
@@ -12772,27 +12830,69 @@ def run_workflow(body: dict) -> dict:
                 {"key": "alt_km", "label": "轨道高度", "unit": "公里"},
                 {"key": "rho", "label": "大气密度", "unit": "kg/m³"},
                 {"key": "drag_m_s2", "label": "阻力加速度", "unit": "m/s²"},
-            ], result_points),
+            ], result_points, lang),
             "versions": {"gmat": "R2026a", "nrlmsise00": "0.1.2", "service": "0.2.0"},
-        }
+        }, lm)
     if len(workflow) == 1 and workflow[0] in STANDALONE:
         model_id = workflow[0]
         fn = STANDALONE[model_id]
         points, meta = fn(params.get(model_id, {}))
-        return {
+        return _apply_label_map({
             "status": "ok",
             "points": points,
             "x_label": meta["x_label"],
             "series": meta["series"],
             "summary": {"point_count": len(points)},
-            "conclusion": _build_conclusion(model_id, meta["x_label"], meta["series"], points),
+            "conclusion": _build_conclusion(model_id, meta["x_label"], meta["series"], points, lang),
             "versions": {"model": model_id, "service": "0.2.0"},
-        }
+        }, lm)
     if len(workflow) >= 2 and all(m in STANDALONE for m in workflow):
-        return run_coupled(workflow, params)
+        return _apply_label_map(run_coupled(workflow, params, lang), lm)
     raise ValueError(
         "不支持的工作流组合。当前支持：航天链路 [gmat_orbit, nrlmsis, drag]，"
         "单个独立模型，或多个独立模型（自动进行学科交叉耦合仿真）。")
+
+
+
+
+def handle_couplings(body: dict) -> dict:
+    """返回当前模型组合的耦合关系及其当前计算值。"""
+    workflow = body.get("workflow", [])
+    params = body.get("parameters", {})
+    lang = str(body.get("lang", "zh"))
+    lm = body.get("label_map", {})
+    links = []
+    for c in COUPLINGS:
+        sm = c["source"]["model"]
+        tm = c["target"]["model"]
+        if sm in workflow and tm in workflow:
+            stat = str(c.get("source", {}).get("stat", "mean"))
+            src_value = None
+            try:
+                pts, _meta = STANDALONE[sm](dict(params.get(sm, {})))
+                src_value = round(float(_extract_stat(pts, c["source"]["output"], stat)), 4)
+            except Exception:
+                src_value = None
+            delta = None
+            if src_value is not None:
+                delta = round(c["scale"] * (src_value - c["ref"]) + c.get("offset", 0.0), 4)
+            links.append({
+                "id": c["id"],
+                "name": _cpl(c["id"], lang, "name") or c["name"],
+                "desc": _cpl(c["id"], lang, "desc") or c["desc"],
+                "source_model": sm,
+                "source_output": c["source"]["output"],
+                "stat": stat,
+                "source_value": src_value,
+                "target_model": tm,
+                "target_param": c["target"]["param"],
+                "delta": delta,
+                "scale": c["scale"],
+                "ref": c["ref"],
+            })
+    return _apply_label_map({"status": "ok", "links": links}, lm)
+
+
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -12822,7 +12922,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"status": "error", "message": "unknown route"})
 
     def do_POST(self):
-        if self.path.startswith("/run"):
+        if self.path.startswith("/couplings"):
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length)
+                body = json.loads(raw.decode("utf-8"))
+                self._json(200, handle_couplings(body))
+            except Exception as exc:  # noqa: BLE001
+                self._json(500, {"status": "error", "message": str(exc)})
+        elif self.path.startswith("/run"):
             try:
                 length = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(length)
@@ -12847,5 +12955,818 @@ def main():
     server.serve_forever()
 
 
+# ==== 多语言智能总结数据（10 语言） ====
+USES_I18N = {
+    "aerospace": {
+        "en": ["Orbit mission planning", "Propulsion design", "Orbital lifetime prediction"],
+        "fr": ["Planification de mission orbitale", "Conception de propulsion", "Prédiction de durée de vie orbitale"],
+        "de": ["Bahnmissionsplanung", "Antriebsdesign", "Vorhersage der Bahnlebensdauer"],
+        "es": ["Planificación de misiones orbitales", "Diseño de propulsión", "Predicción de vida orbital"],
+        "ja": ["軌道ミッション計画", "推進系設計", "軌道寿命予測"],
+        "pt": ["Planejamento de missão orbital", "Projeto de propulsão", "Previsão de vida orbital"],
+        "it": ["Pianificazione missione orbitale", "Progettazione propulsione", "Previsione vita orbitale"],
+        "ru": ["Планирование орбитальных миссий", "Проектирование двигателей", "Прогноз срока службы орбиты"],
+        "ko": ["궤도 임무 계획", "추진계 설계", "궤도 수명 예측"],
+    },
+    "climate": {
+        "en": ["Climate prediction", "Policy scenario assessment", "Disaster early warning"],
+        "fr": ["Prévision climatique", "Évaluation de scénarios politiques", "Alerte précoce"],
+        "de": ["Klimavorhersage", "Politikszenarien-Bewertung", "Katastrophenwarnung"],
+        "es": ["Predicción climática", "Evaluación de escenarios", "Alerta temprana"],
+        "ja": ["気候変動予測", "政策シナリオ評価", "災害早期警報"],
+        "pt": ["Previsão climática", "Avaliação de cenários", "Alerta precoce"],
+        "it": ["Previsione climatica", "Valutazione scenari", "Allerta precoce"],
+        "ru": ["Прогноз климата", "Оценка сценариев политики", "Раннее предупреждение"],
+        "ko": ["기후 예측", "정책 시나리오 평가", "재해 조기경보"],
+    },
+    "ecosystem": {
+        "en": ["Population conservation", "Ecosystem management", "Epidemic forecasting"],
+        "fr": ["Conservation des populations", "Gestion des écosystèmes", "Prévision épidémique"],
+        "de": ["Populationsschutz", "Ökosystemmanagement", "Epidemievorhersage"],
+        "es": ["Conservación de poblaciones", "Gestión de ecosistemas", "Predicción de epidemias"],
+        "ja": ["個体群保護計画", "生態系管理", "感染症予測"],
+        "pt": ["Conservação de populações", "Gestão de ecossistemas", "Previsão de epidemias"],
+        "it": ["Conservazione popolazioni", "Gestione ecosistemi", "Previsione epidemie"],
+        "ru": ["Охрана популяций", "Управление экосистемами", "Прогноз эпидемий"],
+        "ko": ["개체군 보호 계획", "생태계 관리", "전염병 예측"],
+    },
+    "fluid": {
+        "en": ["Piping design", "Flow optimization", "Drag & loss estimation"],
+        "fr": ["Conception de conduites", "Optimisation d'écoulement", "Estimation des pertes"],
+        "de": ["Rohrleitungsdesign", "Strömungsoptimierung", "Verlustabschätzung"],
+        "es": ["Diseño de tuberías", "Optimización de flujo", "Estimación de pérdidas"],
+        "ja": ["配管設計", "流動条件最適化", "抵抗損失推定"],
+        "pt": ["Projeto de tubulação", "Otimização de escoamento", "Estimativa de perdas"],
+        "it": ["Progettazione tubazioni", "Ottimizzazione flusso", "Stima perdite"],
+        "ru": ["Проектирование трубопроводов", "Оптимизация течения", "Оценка потерь"],
+        "ko": ["배관 설계", "유동 최적화", "저항 손실 산정"],
+    },
+    "aerodynamics": {
+        "en": ["Aircraft design", "Aero performance optimization", "Airfoil selection"],
+        "fr": ["Conception d'aéronefs", "Optimisation aérodynamique", "Choix de profil"],
+        "de": ["Flugzeugdesign", "Aerodynamik-Optimierung", "Profilauswahl"],
+        "es": ["Diseño de aeronaves", "Optimización aerodinámica", "Selección de perfil"],
+        "ja": ["航空機設計", "空力性能最適化", "翼型選定"],
+        "pt": ["Projeto de aeronaves", "Otimização aerodinâmica", "Seleção de aerofólio"],
+        "it": ["Progettazione aeromobili", "Ottimizzazione aerodinamica", "Scelta profilo"],
+        "ru": ["Проектирование ЛА", "Оптимизация аэродинамики", "Выбор профиля"],
+        "ko": ["항공기 설계", "공력 성능 최적화", "익형 선정"],
+    },
+    "circuit": {
+        "en": ["Circuit design", "Filter design", "System response analysis"],
+        "fr": ["Conception de circuits", "Conception de filtres", "Analyse de réponse"],
+        "de": ["Schaltungsdesign", "Filterdesign", "Systemantwortanalyse"],
+        "es": ["Diseño de circuitos", "Diseño de filtros", "Análisis de respuesta"],
+        "ja": ["回路設計", "フィルタ設計", "システム応答解析"],
+        "pt": ["Projeto de circuitos", "Projeto de filtros", "Análise de resposta"],
+        "it": ["Progettazione circuiti", "Progetto filtri", "Analisi risposta"],
+        "ru": ["Проектирование схем", "Проектирование фильтров", "Анализ отклика"],
+        "ko": ["회로 설계", "필터 설계", "시스템 응답 해석"],
+    },
+    "thermo": {
+        "en": ["Engine efficiency", "Heat transfer design", "Energy loss analysis"],
+        "fr": ["Optimisation du rendement", "Conception thermique", "Analyse des pertes"],
+        "de": ["Wirkungsgrad-Optimierung", "Wärmeübertragungsdesign", "Energieverlustanalyse"],
+        "es": ["Optimización de eficiencia", "Diseño térmico", "Análisis de pérdidas"],
+        "ja": ["熱機関効率最適化", "伝熱系設計", "エネルギー損失解析"],
+        "pt": ["Otimização de eficiência", "Projeto térmico", "Análise de perdas"],
+        "it": ["Ottimizzazione rendimento", "Progettazione termica", "Analisi perdite"],
+        "ru": ["Оптимизация КПД", "Проектирование теплопередачи", "Анализ потерь"],
+        "ko": ["열기관 효율 최적화", "전열계 설계", "에너지 손실 분석"],
+    },
+    "prob_stats": {
+        "en": ["Statistical inference", "Experiment design", "Risk quantification"],
+        "fr": ["Inférence statistique", "Plan d'expérience", "Quantification du risque"],
+        "de": ["Statistische Inferenz", "Versuchsplanung", "Risikoquantifizierung"],
+        "es": ["Inferencia estadística", "Diseño de experimentos", "Cuantificación de riesgo"],
+        "ja": ["統計的推論", "実験計画", "リスク定量化"],
+        "pt": ["Inferência estatística", "Planejamento de experimentos", "Quantificação de risco"],
+        "it": ["Inferenza statistica", "Disegno sperimentale", "Quantificazione rischio"],
+        "ru": ["Статистический вывод", "Планирование экспериментов", "Оценка рисков"],
+        "ko": ["통계적 추론", "실험 설계", "위험 정량화"],
+    },
+    "network": {
+        "en": ["Network design", "Spread control", "Robustness assessment"],
+        "fr": ["Conception de réseau", "Contrôle de propagation", "Évaluation de robustesse"],
+        "de": ["Netzwerkdesign", "Ausbreitungskontrolle", "Robustheitsbewertung"],
+        "es": ["Diseño de redes", "Control de propagación", "Evaluación de robustez"],
+        "ja": ["ネットワーク設計", "伝播制御", "頑健性評価"],
+        "pt": ["Projeto de rede", "Controle de propagação", "Avaliação de robustez"],
+        "it": ["Progettazione rete", "Controllo diffusione", "Valutazione robustezza"],
+        "ru": ["Проектирование сетей", "Контроль распространения", "Оценка устойчивости"],
+        "ko": ["네트워크 설계", "전파 제어", "견고성 평가"],
+    },
+    "operations": {
+        "en": ["Resource allocation", "Scheduling", "Inventory decisions"],
+        "fr": ["Allocation de ressources", "Ordonnancement", "Décisions de stock"],
+        "de": ["Ressourcenallokation", "Terminplanung", "Bestandsentscheidungen"],
+        "es": ["Asignación de recursos", "Programación", "Decisiones de inventario"],
+        "ja": ["資源最適配分", "生産スケジューリング", "在庫発注意思決定"],
+        "pt": ["Alocação de recursos", "Programação", "Decisões de estoque"],
+        "it": ["Allocazione risorse", "Pianificazione", "Decisioni inventario"],
+        "ru": ["Распределение ресурсов", "Планирование", "Решения по запасам"],
+        "ko": ["자원 최적 배분", "일정 계획", "재고·주문 의사결정"],
+    },
+    "chemistry": {
+        "en": ["Reaction optimization", "Scale-up design", "Yield prediction"],
+        "fr": ["Optimisation des réactions", "Conception scale-up", "Prédiction de rendement"],
+        "de": ["Reaktionsoptimierung", "Scale-up-Design", "Ausbeutevorhersage"],
+        "es": ["Optimización de reacción", "Diseño de escalado", "Predicción de rendimiento"],
+        "ja": ["反応条件最適化", "スケールアップ設計", "収率予測"],
+        "pt": ["Otimização de reação", "Projeto de escalonamento", "Previsão de rendimento"],
+        "it": ["Ottimizzazione reazione", "Progetto scale-up", "Previsione resa"],
+        "ru": ["Оптимизация реакций", "Масштабирование", "Прогноз выхода"],
+        "ko": ["반응 조건 최적화", "스케일업 설계", "수율 예측"],
+    },
+    "electromagnetics": {
+        "en": ["EM device design", "Power transmission planning", "EMC analysis"],
+        "fr": ["Conception de dispositifs EM", "Planification de transmission", "Analyse CEM"],
+        "de": ["EM-Bauteildesign", "Übertragungsplanung", "EMV-Analyse"],
+        "es": ["Diseño de dispositivos EM", "Planificación de transmisión", "Análisis EMC"],
+        "ja": ["電磁デバイス設計", "送電系統計画", "EMC解析"],
+        "pt": ["Projeto de dispositivos EM", "Planejamento de transmissão", "Análise EMC"],
+        "it": ["Progettazione dispositivi EM", "Pianificazione trasmissione", "Analisi EMC"],
+        "ru": ["Проектирование ЭМ-устройств", "Планирование ЛЭП", "ЭМС-анализ"],
+        "ko": ["전자기 소자 설계", "송전 계획", "전자파 적합성 분석"],
+    },
+    "optics": {
+        "en": ["Optical system design", "Imaging quality", "Fiber comm planning"],
+        "fr": ["Conception optique", "Qualité d'image", "Planification fibre"],
+        "de": ["Optikdesign", "Bildqualitätsbewertung", "Glasfaserplanung"],
+        "es": ["Diseño óptico", "Calidad de imagen", "Planificación de fibra"],
+        "ja": ["光学系設計", "結像品質評価", "光ファイバー通信計画"],
+        "pt": ["Projeto óptico", "Qualidade de imagem", "Planejamento de fibra"],
+        "it": ["Progettazione ottica", "Qualità immagine", "Pianificazione fibra"],
+        "ru": ["Проектирование оптики", "Оценка качества изображения", "Планирование ВОЛС"],
+        "ko": ["광학계 설계", "결상 품질 평가", "광섬유 통신 계획"],
+    },
+    "acoustics": {
+        "en": ["Acoustic environment design", "Noise reduction", "Sonar planning"],
+        "fr": ["Conception acoustique", "Réduction de bruit", "Planification sonar"],
+        "de": ["Akustikdesign", "Lärmminderung", "Sonarplanung"],
+        "es": ["Diseño acústico", "Reducción de ruido", "Planificación sonar"],
+        "ja": ["音響環境設計", "騒音低減設計", "ソナー計画"],
+        "pt": ["Projeto acústico", "Redução de ruído", "Planejamento de sonar"],
+        "it": ["Progettazione acustica", "Riduzione rumore", "Pianificazione sonar"],
+        "ru": ["Акустическое проектирование", "Шумоподавление", "Планирование сонара"],
+        "ko": ["음향 환경 설계", "소음 저감 설계", "소나 계획"],
+    },
+    "structural": {
+        "en": ["Structural safety check", "Lightweight design", "Fatigue life assessment"],
+        "fr": ["Vérification structurelle", "Allègement", "Évaluation de fatigue"],
+        "de": ["Struktursicherheitsprüfung", "Leichtbau", "Ermüdungsbewertung"],
+        "es": ["Verificación estructural", "Aligeramiento", "Evaluación de fatiga"],
+        "ja": ["構造安全照査", "軽量化設計", "疲労寿命評価"],
+        "pt": ["Verificação estrutural", "Projeto leve", "Avaliação de fadiga"],
+        "it": ["Verifica strutturale", "Alleggerimento", "Valutazione fatica"],
+        "ru": ["Проверка прочности", "Облегчение конструкции", "Оценка усталости"],
+        "ko": ["구조 안전 검토", "경량화 설계", "피로 수명 평가"],
+    },
+    "materials": {
+        "en": ["Material selection", "Process optimization", "Service performance prediction"],
+        "fr": ["Choix de matériaux", "Optimisation des procédés", "Prédiction en service"],
+        "de": ["Werkstoffauswahl", "Prozessoptimierung", "Einsatzvorhersage"],
+        "es": ["Selección de materiales", "Optimización de proceso", "Predicción en servicio"],
+        "ja": ["材料選定", "工程パラメータ最適化", "使用性能予測"],
+        "pt": ["Seleção de materiais", "Otimização de processo", "Previsão em serviço"],
+        "it": ["Scelta materiali", "Ottimizzazione processo", "Previsione in servizio"],
+        "ru": ["Выбор материалов", "Оптимизация процессов", "Прогноз эксплуатации"],
+        "ko": ["재료 선정", "공정 파라미터 최적화", "사용 성능 예측"],
+    },
+    "control": {
+        "en": ["Controller design", "Stability analysis", "Response optimization"],
+        "fr": ["Conception de contrôleurs", "Analyse de stabilité", "Optimisation de réponse"],
+        "de": ["Reglerdesign", "Stabilitätsanalyse", "Antwortoptimierung"],
+        "es": ["Diseño de controladores", "Análisis de estabilidad", "Optimización de respuesta"],
+        "ja": ["コントローラ設計", "安定性解析", "応答性能最適化"],
+        "pt": ["Projeto de controladores", "Análise de estabilidade", "Otimização de resposta"],
+        "it": ["Progettazione controllori", "Analisi stabilità", "Ottimizzazione risposta"],
+        "ru": ["Проектирование регуляторов", "Анализ устойчивости", "Оптимизация отклика"],
+        "ko": ["제어기 설계", "안정성 해석", "응답 성능 최적화"],
+    },
+    "signal": {
+        "en": ["Signal processing design", "Filter parameter selection", "Communication design"],
+        "fr": ["Traitement du signal", "Choix des filtres", "Conception de communications"],
+        "de": ["Signalverarbeitungsdesign", "Filterparameterwahl", "Kommunikationsdesign"],
+        "es": ["Diseño de procesamiento", "Selección de filtros", "Diseño de comunicaciones"],
+        "ja": ["信号処理設計", "フィルタパラメータ選定", "通信系設計"],
+        "pt": ["Projeto de processamento", "Seleção de filtros", "Projeto de comunicações"],
+        "it": ["Progettazione elaborazione", "Scelta filtri", "Progettazione comunicazioni"],
+        "ru": ["Обработка сигналов", "Выбор фильтров", "Проектирование связи"],
+        "ko": ["신호처리 설계", "필터 파라미터 선정", "통신계 설계"],
+    },
+    "quantum": {
+        "en": ["Quantum teaching demo", "Device physics analysis", "Spectrum identification"],
+        "fr": ["Démonstration pédagogique", "Analyse physique", "Identification spectrale"],
+        "de": ["Quantenphysik-Demo", "Bauteilphysik", "Spektrenidentifikation"],
+        "es": ["Demostración cuántica", "Análisis de dispositivos", "Identificación espectral"],
+        "ja": ["量子物理教材デモ", "デバイス物理解析", "スペクトル同定"],
+        "pt": ["Demonstração de ensino", "Análise de dispositivos", "Identificação espectral"],
+        "it": ["Demo didattica", "Analisi dispositivi", "Identificazione spettri"],
+        "ru": ["Учебные демонстрации", "Анализ приборов", "Идентификация спектров"],
+        "ko": ["양자물리 교육 시연", "소자 물리 해석", "스펙트럼 식별"],
+    },
+    "migration": {
+        "en": ["Migration prediction", "Urban planning", "Migration policy assessment"],
+        "fr": ["Prévision des flux", "Urbanisme", "Évaluation des politiques"],
+        "de": ["Migrationsvorhersage", "Stadtplanung", "Migrationspolitik"],
+        "es": ["Predicción de flujos", "Urbanismo", "Evaluación de políticas"],
+        "ja": ["人口移動予測", "都市計画", "移民政策評価"],
+        "pt": ["Previsão de fluxos", "Planejamento urbano", "Avaliação de políticas"],
+        "it": ["Previsione flussi", "Pianificazione urbana", "Valutazione politiche"],
+        "ru": ["Прогноз миграции", "Градостроительство", "Оценка политики"],
+        "ko": ["인구 이동 예측", "도시 계획", "이민 정책 평가"],
+    },
+    "game_theory": {
+        "en": ["Strategic decision analysis", "Mechanism design", "Behavior prediction"],
+        "fr": ["Analyse stratégique", "Conception de mécanismes", "Prédiction comportementale"],
+        "de": ["Strategieanalyse", "Mechanismusdesign", "Verhaltensvorhersage"],
+        "es": ["Análisis estratégico", "Diseño de mecanismos", "Predicción conductual"],
+        "ja": ["戦略的意思決定分析", "メカニズムデザイン", "行動予測"],
+        "pt": ["Análise estratégica", "Desenho de mecanismos", "Previsão comportamental"],
+        "it": ["Analisi strategica", "Mechanism design", "Previsione comportamentale"],
+        "ru": ["Анализ стратегий", "Дизайн механизмов", "Прогноз поведения"],
+        "ko": ["전략 의사결정 분석", "메커니즘 설계", "행동 예측"],
+    },
+    "economics": {
+        "en": ["Policy assessment", "Market analysis", "Investment decisions"],
+        "fr": ["Évaluation de politiques", "Analyse de marché", "Décisions d'investissement"],
+        "de": ["Politikbewertung", "Marktanalyse", "Investitionsentscheidungen"],
+        "es": ["Evaluación de políticas", "Análisis de mercado", "Decisiones de inversión"],
+        "ja": ["経済政策評価", "市場分析", "投資意思決定"],
+        "pt": ["Avaliação de políticas", "Análise de mercado", "Decisões de investimento"],
+        "it": ["Valutazione politiche", "Analisi di mercato", "Decisioni investimento"],
+        "ru": ["Оценка политики", "Анализ рынка", "Инвестиционные решения"],
+        "ko": ["경제정책 평가", "시장 분석", "투자 의사결정"],
+    },
+    "sociology": {
+        "en": ["Social trend prediction", "Policy evaluation", "Group behavior analysis"],
+        "fr": ["Prévision sociale", "Évaluation de politiques", "Analyse de groupes"],
+        "de": ["Gesellschaftstrends", "Politikevaluation", "Gruppenanalyse"],
+        "es": ["Predicción social", "Evaluación de políticas", "Análisis de grupos"],
+        "ja": ["社会動向予測", "政策効果評価", "集団行動分析"],
+        "pt": ["Previsão social", "Avaliação de políticas", "Análise de grupos"],
+        "it": ["Previsione sociale", "Valutazione politiche", "Analisi gruppi"],
+        "ru": ["Прогноз социальных трендов", "Оценка политики", "Анализ групп"],
+        "ko": ["사회 동향 예측", "정책 효과 평가", "집단 행동 분석"],
+    },
+    "transportation": {
+        "en": ["Transport planning", "Signal timing optimization", "Congestion management"],
+        "fr": ["Planification des transports", "Optimisation des feux", "Gestion de la congestion"],
+        "de": ["Verkehrsplanung", "Signaloptimierung", "Stau-Management"],
+        "es": ["Planificación del transporte", "Optimización de semáforos", "Gestión de congestión"],
+        "ja": ["交通計画", "信号現示最適化", "渋滞対策"],
+        "pt": ["Planejamento de transporte", "Otimização de semáforos", "Gestão de congestionamento"],
+        "it": ["Pianificazione trasporti", "Ottimizzazione semafori", "Gestione congestione"],
+        "ru": ["Транспортное планирование", "Оптимизация сигналов", "Управление заторами"],
+        "ko": ["교통 계획", "신호 시간 최적화", "혼잡 관리"],
+    },
+    "finance": {
+        "en": ["Financial product pricing", "Risk management", "Portfolio optimization"],
+        "fr": ["Valorisation de produits", "Gestion du risque", "Optimisation de portefeuille"],
+        "de": ["Finanzproduktbewertung", "Risikomanagement", "Portfoliooptimierung"],
+        "es": ["Valoración de productos", "Gestión de riesgo", "Optimización de cartera"],
+        "ja": ["金融商品価格付け", "リスク管理", "ポートフォリオ最適化"],
+        "pt": ["Precificação de produtos", "Gestão de risco", "Otimização de portfólio"],
+        "it": ["Prezzatura prodotti", "Gestione rischio", "Ottimizzazione portafoglio"],
+        "ru": ["Оценка финансовых продуктов", "Управление рисками", "Оптимизация портфеля"],
+        "ko": ["금융상품 가격 결정", "리스크 관리", "포트폴리오 최적화"],
+    },
+    "geoscience": {
+        "en": ["Geo-hazard assessment", "Resource exploration", "Environmental monitoring"],
+        "fr": ["Évaluation des risques géologiques", "Exploration", "Surveillance environnementale"],
+        "de": ["Gefahrenbewertung", "Ressourcenerkundung", "Umweltüberwachung"],
+        "es": ["Evaluación de riesgos", "Exploración de recursos", "Monitoreo ambiental"],
+        "ja": ["地質災害評価", "資源探査", "環境モニタリング"],
+        "pt": ["Avaliação de riscos", "Exploração de recursos", "Monitoramento ambiental"],
+        "it": ["Valutazione rischi", "Esplorazione risorse", "Monitoraggio ambientale"],
+        "ru": ["Оценка георисков", "Разведка ресурсов", "Мониторинг среды"],
+        "ko": ["지질재해 평가", "자원 탐사", "환경 모니터링"],
+    },
+    "astronomy": {
+        "en": ["Astrophysics research", "Space mission design", "Observation planning"],
+        "fr": ["Recherche astrophysique", "Conception de missions", "Planification d'observation"],
+        "de": ["Astrophysik", "Missionsdesign", "Beobachtungsplanung"],
+        "es": ["Investigación astrofísica", "Diseño de misiones", "Planificación de observación"],
+        "ja": ["天体物理学研究", "宇宙ミッション設計", "観測計画"],
+        "pt": ["Pesquisa astrofísica", "Projeto de missões", "Planejamento de observação"],
+        "it": ["Ricerca astrofisica", "Progettazione missioni", "Pianificazione osservazioni"],
+        "ru": ["Астрофизика", "Проектирование миссий", "Планирование наблюдений"],
+        "ko": ["천체물리 연구", "우주 임무 설계", "관측 계획"],
+    },
+    "psychology": {
+        "en": ["Behavior prediction", "UX design", "Cognitive load assessment"],
+        "fr": ["Prédiction comportementale", "Design UX", "Évaluation de la charge cognitive"],
+        "de": ["Verhaltensvorhersage", "UX-Design", "Kognitive Belastung"],
+        "es": ["Predicción conductual", "Diseño UX", "Evaluación de carga cognitiva"],
+        "ja": ["行動予測", "UI/UX設計", "認知負荷評価"],
+        "pt": ["Previsão comportamental", "Design UX", "Avaliação de carga cognitiva"],
+        "it": ["Previsione comportamento", "Design UX", "Valutazione carico cognitivo"],
+        "ru": ["Прогноз поведения", "UX-дизайн", "Оценка когнитивной нагрузки"],
+        "ko": ["행동 예측", "UX 설계", "인지 부하 평가"],
+    },
+    "_default": {
+        "en": ["Trend prediction", "Sensitivity analysis", "Scenario comparison"],
+        "fr": ["Prévision de tendance", "Analyse de sensibilité", "Comparaison de scénarios"],
+        "de": ["Trendvorhersage", "Sensitivitätsanalyse", "Szenariovergleich"],
+        "es": ["Predicción de tendencia", "Análisis de sensibilidad", "Comparación de escenarios"],
+        "ja": ["トレンド予測", "感度解析", "シナリオ比較"],
+        "pt": ["Previsão de tendência", "Análise de sensibilidade", "Comparação de cenários"],
+        "it": ["Previsione di tendenza", "Analisi di sensibilità", "Confronto scenari"],
+        "ru": ["Прогноз тренда", "Анализ чувствительности", "Сравнение сценариев"],
+        "ko": ["추세 예측", "민감도 분석", "시나리오 비교"],
+    },
+}
+
+
+TEXTS = {
+    "shape_stable": {
+        "en": "stable",
+        "fr": "stable",
+        "de": "stabil",
+        "es": "estable",
+        "ja": "安定",
+        "pt": "estável",
+        "it": "stabile",
+        "ru": "стабильная",
+        "ko": "안정",
+    },
+    "shape_osc": {
+        "en": "periodically oscillating",
+        "fr": "d'oscillation périodique",
+        "de": "periodisch schwingend",
+        "es": "de oscilación periódica",
+        "ja": "周期的振動",
+        "pt": "de oscilação periódica",
+        "it": "di oscillazione periodica",
+        "ru": "периодических колебаний",
+        "ko": "주기적 진동",
+    },
+    "shape_rise": {
+        "en": "sustained rise",
+        "fr": "de hausse continue",
+        "de": "anhaltenden Anstieg",
+        "es": "de aumento sostenido",
+        "ja": "持続的上昇",
+        "pt": "de aumento sustentado",
+        "it": "di aumento sostenuto",
+        "ru": "устойчивого роста",
+        "ko": "지속적 상승",
+    },
+    "shape_fall": {
+        "en": "sustained decline",
+        "fr": "de baisse continue",
+        "de": "anhaltenden Rückgang",
+        "es": "de descenso sostenido",
+        "ja": "持続的下降",
+        "pt": "de queda sustentada",
+        "it": "di calo sostenuto",
+        "ru": "устойчивого снижения",
+        "ko": "지속적 하강",
+    },
+    "shape_converge": {
+        "en": "converging",
+        "fr": "de convergence",
+        "de": "der Konvergenz",
+        "es": "de convergencia",
+        "ja": "安定（収束）",
+        "pt": "de convergência",
+        "it": "di convergenza",
+        "ru": "сходимости",
+        "ko": "안정(수렴)",
+    },
+    "explanation": {
+        "zh": "曲线显示「%s」随「%s」呈%s趋势；起点 %.3g，终点 %.3g，全程最高 %.3g、最低 %.3g。",
+        "en": "Curve «%s» vs «%s» shows a %s trend; start %.3g, end %.3g, max %.3g, min %.3g.",
+        "fr": "La courbe « %s » selon « %s » suit une tendance %s ; début %.3g, fin %.3g, max %.3g, min %.3g.",
+        "de": "Kurve «%s» über «%s» zeigt einen %s Trend; Start %.3g, Ende %.3g, Max %.3g, Min %.3g.",
+        "es": "La curva «%s» frente a «%s» muestra una tendencia %s; inicio %.3g, fin %.3g, máx. %.3g, mín. %.3g.",
+        "ja": "曲線「%s」対「%s」は%s傾向；始点 %.3g、終点 %.3g、最高 %.3g、最低 %.3g。",
+        "pt": "A curva «%s» vs «%s» mostra tendência %s; início %.3g, fim %.3g, máx. %.3g, mín. %.3g.",
+        "it": "La curva «%s» vs «%s» mostra una tendenza %s; inizio %.3g, fine %.3g, max %.3g, min %.3g.",
+        "ru": "Кривая «%s» от «%s»: тренд %s; начало %.3g, конец %.3g, макс. %.3g, мин. %.3g.",
+        "ko": "곡선「%s」-「%s」은 %s 추세입니다. 시작 %.3g, 끝 %.3g, 최고 %.3g, 최저 %.3g.",
+    },
+    "multi_series": {
+        "zh": "该仿真共包含 %d 条相关曲线，可对比它们之间的联动关系。",
+        "en": "This run contains %d related curves for comparing their coupling.",
+        "fr": "Cette simulation contient %d courbes liées, à comparer entre elles.",
+        "de": "Diese Simulation enthält %d gekoppelte Kurven zum Vergleich.",
+        "es": "Esta simulación incluye %d curvas relacionadas para comparar.",
+        "ja": "本シミュレーションには %d 本の関連曲線が含まれ、連動関係を比較できます。",
+        "pt": "Esta simulação contém %d curvas relacionadas para comparar.",
+        "it": "La simulazione contiene %d curve correlate da confrontare.",
+        "ru": "Моделирование включает %d связанных кривых для сравнения.",
+        "ko": "이 시뮬레이션은 %d개의 연관 곡선을 포함하며 연동 관계를 비교할 수 있습니다.",
+    },
+    "coupled_explain": {
+        "zh": "本次为 %d 个模型的学科交叉联合仿真，共 %d 组协同关系生效：%s",
+        "en": "Coupled run of %d models with %d active coupling relations: %s",
+        "fr": "Simulation couplée de %d modèles, %d relations actives : %s",
+        "de": "Gekoppelte Simulation von %d Modellen, %d aktive Kopplungen: %s",
+        "es": "Simulación acoplada de %d modelos, %d relaciones activas: %s",
+        "ja": "%d モデルの学際連成シミュレーション、%d 組の協調関係が有効：%s",
+        "pt": "Simulação acoplada de %d modelos, %d relações ativas: %s",
+        "it": "Simulazione accoppiata di %d modelli, %d relazioni attive: %s",
+        "ru": "Совместное моделирование %d моделей, %d активных связей: %s",
+        "ko": "%d개 모델 학제 연동 시뮬레이션, %d개 협조 관계 활성: %s",
+    },
+    "cpl_part": {
+        "zh": "（参数 %s 最终调整 %.4g）",
+        "en": " (parameter %s final adjustment %.4g)",
+        "fr": " (paramètre %s ajusté de %.4g)",
+        "de": " (Parameter %s endgültig angepasst um %.4g)",
+        "es": " (parámetro %s ajuste final %.4g)",
+        "ja": "（パラメータ %s 最終調整 %.4g）",
+        "pt": " (parâmetro %s ajuste final %.4g)",
+        "it": " (parametro %s regolazione finale %.4g)",
+        "ru": " (параметр %s итоговая корректировка %.4g)",
+        "ko": " (파라미터 %s 최종 조정 %.4g)",
+    },
+    "auto_name": {
+        "zh": "自动关联",
+        "en": "Auto Link",
+        "fr": "Liaison auto",
+        "de": "Auto-Kopplung",
+        "es": "Enlace automático",
+        "ja": "自動連携",
+        "pt": "Ligação automática",
+        "it": "Collegamento automatico",
+        "ru": "Автосвязь",
+        "ko": "자동 연계",
+    },
+    "auto_desc": {
+        "zh": "%s 的输出「%s」传递给 %s 的参数「%s」（同物理量 %s，值 %.4g）",
+        "en": "Output «%s» of %s feeds parameter «%s» of %s (same quantity %s, value %.4g)",
+        "fr": "La sortie « %s » de %s alimente le paramètre « %s » de %s (même grandeur %s, valeur %.4g)",
+        "de": "Ausgang «%s» von %s speist Parameter «%s» von %s (gleiche Größe %s, Wert %.4g)",
+        "es": "La salida «%s» de %s alimenta el parámetro «%s» de %s (misma magnitud %s, valor %.4g)",
+        "ja": "%s の出力「%s」が %s のパラメータ「%s」へ（同物理量 %s、値 %.4g）",
+        "pt": "A saída «%s» de %s alimenta o parâmetro «%s» de %s (mesma grandeza %s, valor %.4g)",
+        "it": "L'uscita «%s» di %s alimenta il parametro «%s» di %s (stessa grandezza %s, valore %.4g)",
+        "ru": "Выход «%s» модели %s передаётся в параметр «%s» модели %s (величина %s, значение %.4g)",
+        "ko": "%s의 출력「%s」이 %s의 파라미터「%s」로 전달 (동일 물리량 %s, 값 %.4g)",
+    },
+}
+
+
+
+COUPLINGS_I18N = {
+    "climate_ecosystem": {
+        "en": {"name": "Climate→Ecosystem", "desc": "Global warming shifts population growth rates (global change biology)"},
+        "fr": {"name": "Climat→Écosystème", "desc": "Le réchauffement modifie les taux de croissance des populations (biologie du changement global)"},
+        "de": {"name": "Klima→Ökosystem", "desc": "Erderwärmung verändert Populationswachstumsraten (Global-Change-Biologie)"},
+        "es": {"name": "Clima→Ecosistema", "desc": "El calentamiento altera las tasas de crecimiento poblacional (biología del cambio global)"},
+        "ja": {"name": "気候→生態", "desc": "地球温暖化が個体群成長率を変化させる（地球変化生物学）"},
+        "pt": {"name": "Clima→Ecossistema", "desc": "O aquecimento altera as taxas de crescimento populacional (biologia da mudança global)"},
+        "it": {"name": "Clima→Ecosistema", "desc": "Il riscaldamento altera i tassi di crescita delle popolazioni (biologia del cambiamento globale)"},
+        "ru": {"name": "Климат→Экосистема", "desc": "Потепление меняет темпы роста популяций (биология глобальных изменений)"},
+        "ko": {"name": "기후→생태계", "desc": "지구온난화가 개체군 성장률을 변화(지구변화생물학)"},
+    },
+    "ecosystem_climate": {
+        "en": {"name": "Ecosystem→Climate", "desc": "Vegetation biomass acts as carbon sink on greenhouse forcing (terrestrial carbon feedback)"},
+        "fr": {"name": "Écosystème→Climat", "desc": "La biomasse végétale régule le forçage radiatif (rétroaction du carbone terrestre)"},
+        "de": {"name": "Ökosystem→Klima", "desc": "Vegetationsbiomasse als Kohlenstoffsenke wirkt auf Treibhausantrieb (terrestrische Rückkopplung)"},
+        "es": {"name": "Ecosistema→Clima", "desc": "La biomasa vegetal regula el forzamiento invernadero (retroalimentación del carbono terrestre)"},
+        "ja": {"name": "生態→気候", "desc": "植生バイオマスが炭素吸収源として温室強制力を調節（陸域炭素フィードバック）"},
+        "pt": {"name": "Ecossistema→Clima", "desc": "A biomassa vegetal regula o forçamento de efeito estufa (retroação do carbono terrestre)"},
+        "it": {"name": "Ecosistema→Clima", "desc": "La biomassa vegetale regola il forzante serra (retroazione del carbonio terrestre)"},
+        "ru": {"name": "Экосистема→Климат", "desc": "Биомасса растительности регулирует парниковое воздействие (углеродная обратная связь)"},
+        "ko": {"name": "생태계→기후", "desc": "식생 바이오매스가 탄소흡수원으로 온실 강제력 조절(육상 탄소 피드백)"},
+    },
+    "climate_migration": {
+        "en": {"name": "Climate→Migration", "desc": "Warming intensifies climate migration (IPCC climate migration assessment)"},
+        "fr": {"name": "Climat→Migration", "desc": "Le réchauffement accentue les migrations climatiques (évaluation IPCC)"},
+        "de": {"name": "Klima→Migration", "desc": "Erwärmung verstärkt Klimamigration (IPCC-Bewertung)"},
+        "es": {"name": "Clima→Migración", "desc": "El calentamiento intensifica la migración climática (evaluación IPCC)"},
+        "ja": {"name": "気候→人口移動", "desc": "温暖化が気候移民を深刻化（IPCC気候移民評価）"},
+        "pt": {"name": "Clima→Migração", "desc": "O aquecimento intensifica a migração climática (avaliação IPCC)"},
+        "it": {"name": "Clima→Migrazione", "desc": "Il riscaldamento intensifica la migrazione climatica (valutazione IPCC)"},
+        "ru": {"name": "Климат→Миграция", "desc": "Потепление усиливает климатическую миграцию (оценка МГЭИК)"},
+        "ko": {"name": "기후→인구이동", "desc": "온난화가 기후 이주 심화(IPCC 기후 이주 평가)"},
+    },
+    "ecology_migration": {
+        "en": {"name": "Ecosystem→Migration", "desc": "Declining carrying capacity drives rural out-migration (environmental degradation migration)"},
+        "fr": {"name": "Écosystème→Migration", "desc": "La baisse de capacité d'accueil pousse l'exode rural (migration de dégradation environnementale)"},
+        "de": {"name": "Ökosystem→Migration", "desc": "Sinkende Tragfähigkeit treibt Landflucht (umweltbedingte Migration)"},
+        "es": {"name": "Ecosistema→Migración", "desc": "La menor capacidad de carga impulsa la emigración rural (migración por degradación)"},
+        "ja": {"name": "生態→人口移動", "desc": "環境収容力低下が農村人口流出を促す（環境劣化移民）"},
+        "pt": {"name": "Ecossistema→Migração", "desc": "A queda da capacidade de suporte impulsiona o êxodo rural (migração por degradação)"},
+        "it": {"name": "Ecosistema→Migrazione", "desc": "La ridotta capacità portante spinge l'esodo rurale (migrazione da degrado)"},
+        "ru": {"name": "Экосистема→Миграция", "desc": "Снижение ёмкости среды стимулирует отток из сёл (миграция деградации)"},
+        "ko": {"name": "생태계→인구이동", "desc": "환경수용력 저하가 농촌 인구 유출 촉진(환경 악화 이주)"},
+    },
+    "economy_transport": {
+        "en": {"name": "Economy→Transport", "desc": "Economic output drives travel demand (income elasticity of travel demand)"},
+        "fr": {"name": "Économie→Transport", "desc": "La production économique stimule la demande de déplacements (élasticité-revenu)"},
+        "de": {"name": "Wirtschaft→Verkehr", "desc": "Wirtschaftsleistung treibt Verkehrsnachfrage (Einkommenselastizität)"},
+        "es": {"name": "Economía→Transporte", "desc": "La producción económica impulsa la demanda de viajes (elasticidad ingreso)"},
+        "ja": {"name": "経済→交通", "desc": "経済産出が交通需要を牽引（交通需要の所得弾力性）"},
+        "pt": {"name": "Economia→Transporte", "desc": "A produção econômica impulsiona a demanda de viagens (elasticidade-renda)"},
+        "it": {"name": "Economia→Trasporti", "desc": "La produzione economica guida la domanda di viaggi (elasticità al reddito)"},
+        "ru": {"name": "Экономика→Транспорт", "desc": "Экономический выпуск стимулирует спрос на поездки (эластичность по доходу)"},
+        "ko": {"name": "경제→교통", "desc": "경제 산출이 통행 수요 견인(통행 수요 소득탄력성)"},
+    },
+    "economy_migration": {
+        "en": {"name": "Economy→Migration", "desc": "Economic gaps strengthen labor migration push (labor mobility theory)"},
+        "fr": {"name": "Économie→Migration", "desc": "Les écarts économiques renforcent la migration du travail (théorie de la mobilité)"},
+        "de": {"name": "Wirtschaft→Migration", "desc": "Wirtschaftsgefälle verstärkt Arbeitsmigration (Arbeitsmobilitätstheorie)"},
+        "es": {"name": "Economía→Migración", "desc": "Las brechas económicas refuerzan la migración laboral (teoría de movilidad)"},
+        "ja": {"name": "経済→人口移動", "desc": "経済格差が労働移動のプッシュ要因を強化（労働移動理論）"},
+        "pt": {"name": "Economia→Migração", "desc": "As diferenças econômicas reforçam a migração de trabalho (teoria da mobilidade)"},
+        "it": {"name": "Economia→Migrazione", "desc": "I divari economici rafforzano la migrazione del lavoro (teoria della mobilità)"},
+        "ru": {"name": "Экономика→Миграция", "desc": "Экономические разрывы усиливают трудовую миграцию (теория мобильности)"},
+        "ko": {"name": "경제→인구이동", "desc": "경제 격차가 노동 이주 추진력 강화(노동 이동 이론)"},
+    },
+    "transport_climate": {
+        "en": {"name": "Transport→Climate", "desc": "More trips raise emissions and greenhouse forcing (transport carbon accounting)"},
+        "fr": {"name": "Transport→Climat", "desc": "Plus de déplacements accroît émissions et forçage (bilan carbone des transports)"},
+        "de": {"name": "Verkehr→Klima", "desc": "Mehr Verkehr erhöht Emissionen und Treibhausantrieb (Verkehrs-CO2-Bilanz)"},
+        "es": {"name": "Transporte→Clima", "desc": "Más viajes aumentan emisiones y forzamiento (contabilidad de carbono)"},
+        "ja": {"name": "交通→気候", "desc": "交通量増加が排出と温室強制力を増大（交通炭素排出算定）"},
+        "pt": {"name": "Transporte→Clima", "desc": "Mais viagens aumentam emissões e forçamento (contabilidade de carbono)"},
+        "it": {"name": "Trasporti→Clima", "desc": "Più viaggi aumentano emissioni e forzante (contabilità del carbonio)"},
+        "ru": {"name": "Транспорт→Климат", "desc": "Рост поездок увеличивает выбросы и парниковое воздействие (учёт углерода)"},
+        "ko": {"name": "교통→기후", "desc": "통행량 증가가 배출과 온실 강제력 증대(교통 탄소배출 산정)"},
+    },
+    "game_society": {
+        "en": {"name": "Game→Society", "desc": "Cooperation evolution lowers collective action costs (evolutionary games & collective action)"},
+        "fr": {"name": "Jeu→Société", "desc": "L'évolution de la coopération réduit les coûts de l'action collective (jeux évolutionnaires)"},
+        "de": {"name": "Spiel→Gesellschaft", "desc": "Kooperationsentwicklung senkt Kosten kollektiven Handelns (evolutionäre Spiele)"},
+        "es": {"name": "Juego→Sociedad", "desc": "La evolución de la cooperación reduce costes de acción colectiva (juegos evolutivos)"},
+        "ja": {"name": "ゲーム→社会", "desc": "協力の進化が集団行動の参加コストを低下（進化ゲームと集団行動）"},
+        "pt": {"name": "Jogo→Sociedade", "desc": "A evolução da cooperação reduz custos da ação coletiva (jogos evolutivos)"},
+        "it": {"name": "Gioco→Società", "desc": "L'evoluzione della cooperazione riduce i costi dell'azione collettiva (giochi evolutivi)"},
+        "ru": {"name": "Игра→Общество", "desc": "Эволюция кооперации снижает издержки коллективных действий (эволюционные игры)"},
+        "ko": {"name": "게임→사회", "desc": "협력 진화가 집단행동 참여비용 절감(진화게임과 집단행동)"},
+    },
+    "network_rumor": {
+        "en": {"name": "Network→Society", "desc": "Network connectivity accelerates rumor spread (network structure effects on diffusion)"},
+        "fr": {"name": "Réseau→Société", "desc": "La connectivité accélère la propagation des rumeurs (effets de structure)"},
+        "de": {"name": "Netzwerk→Gesellschaft", "desc": "Netzwerkkonnektivität beschleunigt Gerüchteverbreitung (Struktureffekte)"},
+        "es": {"name": "Red→Sociedad", "desc": "La conectividad acelera la propagación de rumores (efectos estructurales)"},
+        "ja": {"name": "ネットワーク→社会", "desc": "ネットワーク連結性が噂の拡散を加速（情報拡散の構造効果）"},
+        "pt": {"name": "Rede→Sociedade", "desc": "A conectividade acelera a propagação de boatos (efeitos estruturais)"},
+        "it": {"name": "Rete→Società", "desc": "La connettività accelera la diffusione di voci (effetti strutturali)"},
+        "ru": {"name": "Сеть→Общество", "desc": "Связность сети ускоряет распространение слухов (структурные эффекты)"},
+        "ko": {"name": "네트워크→사회", "desc": "네트워크 연결성이 루머 확산 가속(정보확산 구조효과)"},
+    },
+    "energy_climate": {
+        "en": {"name": "Thermo→Climate", "desc": "Higher engine efficiency lowers emission intensity (efficiency-emission coupling)"},
+        "fr": {"name": "Thermo→Climat", "desc": "Un meilleur rendement réduit l'intensité d'émission (couplage rendement-émissions)"},
+        "de": {"name": "Thermo→Klima", "desc": "Höherer Wirkungsgrad senkt Emissionsintensität (Effizienz-Emissions-Kopplung)"},
+        "es": {"name": "Termo→Clima", "desc": "Mayor eficiencia reduce la intensidad de emisiones (acoplamiento eficiencia-emisión)"},
+        "ja": {"name": "熱力学→気候", "desc": "熱機関効率向上が排出原単位を低減（効率-排出結合）"},
+        "pt": {"name": "Termo→Clima", "desc": "Maior eficiência reduz a intensidade de emissões (acoplamento eficiência-emissão)"},
+        "it": {"name": "Termo→Clima", "desc": "Maggiore efficienza riduce l'intensità di emissione (accoppiamento efficienza-emissioni)"},
+        "ru": {"name": "Термо→Климат", "desc": "Рост КПД снижает интенсивность выбросов (связь КПД-выбросы)"},
+        "ko": {"name": "열역학→기후", "desc": "열기관 효율 향상이 배출 원단위 절감(효율-배출 결합)"},
+    },
+    "finance_economy": {
+        "en": {"name": "Finance→Economy", "desc": "Widening credit spreads curb corporate investment (financial accelerator)"},
+        "fr": {"name": "Finance→Économie", "desc": "L'élargissement des spreads freine l'investissement (accélérateur financier)"},
+        "de": {"name": "Finanzen→Wirtschaft", "desc": "Steigende Kreditspreads bremsen Investitionen (Finanzakzelerator)"},
+        "es": {"name": "Finanzas→Economía", "desc": "Mayores diferenciales frenan la inversión (acelerador financiero)"},
+        "ja": {"name": "金融→経済", "desc": "信用スプレッド拡大が企業投資を抑制（金融アクセラレーター）"},
+        "pt": {"name": "Finanças→Economia", "desc": "Spreads de crédito maiores freiam o investimento (acelerador financeiro)"},
+        "it": {"name": "Finanza→Economia", "desc": "Spread creditizi in aumento frenano gli investimenti (acceleratore finanziario)"},
+        "ru": {"name": "Финансы→Экономика", "desc": "Расширение кредитных спредов сдерживает инвестиции (финансовый акселератор)"},
+        "ko": {"name": "금융→경제", "desc": "신용 스프레드 확대가 기업 투자 억제(금융 가속기)"},
+    },
+    "economy_finance": {
+        "en": {"name": "Economy→Finance", "desc": "Economic overheating raises floating rates (Taylor rule logic)"},
+        "fr": {"name": "Économie→Finance", "desc": "La surchauffe économique pousse les taux variables (logique de Taylor)"},
+        "de": {"name": "Wirtschaft→Finanzen", "desc": "Überhitzung hebt variable Zinsen (Taylor-Regel-Logik)"},
+        "es": {"name": "Economía→Finanzas", "desc": "El sobrecalentamiento eleva las tasas flotantes (lógica de Taylor)"},
+        "ja": {"name": "経済→金融", "desc": "経済過熱が変動金利を押し上げ（テイラー・ルール思想）"},
+        "pt": {"name": "Economia→Finanças", "desc": "O superaquecimento eleva as taxas flutuantes (lógica de Taylor)"},
+        "it": {"name": "Economia→Finanza", "desc": "Il surriscaldamento alza i tassi variabili (logica di Taylor)"},
+        "ru": {"name": "Экономика→Финансы", "desc": "Перегрев экономики повышает плавающие ставки (логика Тейлора)"},
+        "ko": {"name": "경제→금융", "desc": "경제 과열이 변동금리 상승(테일러 준칙 논리)"},
+    },
+    "aero_structure": {
+        "en": {"name": "Aero→Structure", "desc": "Wind load power becomes structural load (wind engineering design)"},
+        "fr": {"name": "Aéro→Structure", "desc": "La puissance du vent devient charge structurelle (ingénierie du vent)"},
+        "de": {"name": "Aero→Struktur", "desc": "Windlastleistung wird Strukturlast (Windtechnik)"},
+        "es": {"name": "Aero→Estructura", "desc": "La potencia del viento se convierte en carga estructural (ingeniería del viento)"},
+        "ja": {"name": "空力→構造", "desc": "風荷重パワーが構造荷重に変換（風工学的構造設計）"},
+        "pt": {"name": "Aero→Estrutura", "desc": "A potência do vento vira carga estrutural (engenharia do vento)"},
+        "it": {"name": "Aero→Struttura", "desc": "La potenza del vento diventa carico strutturale (ingegneria del vento)"},
+        "ru": {"name": "Аэро→Конструкция", "desc": "Мощность ветровой нагрузки переходит в нагрузку конструкции (ветровая инженерия)"},
+        "ko": {"name": "공기역학→구조", "desc": "풍하중 출력이 구조하중으로 전환(풍공학 구조설계)"},
+    },
+    "psychology_game": {
+        "en": {"name": "Psychology→Game", "desc": "Loss aversion shifts bargaining acceptance thresholds (behavioral game theory)"},
+        "fr": {"name": "Psycho→Jeu", "desc": "L'aversion à la perte modifie les seuils d'acceptation (théorie comportementale)"},
+        "de": {"name": "Psychologie→Spiel", "desc": "Verlustaversion ändert Akzeptanzschwellen (Verhaltensspieltheorie)"},
+        "es": {"name": "Psicología→Juego", "desc": "La aversión a la pérdida altera los umbrales de aceptación (teoría conductual)"},
+        "ja": {"name": "心理→ゲーム", "desc": "損失回避度が交渉受容閾値を変化（行動ゲーム理論）"},
+        "pt": {"name": "Psicologia→Jogo", "desc": "A aversão à perda altera os limiares de aceitação (teoria comportamental)"},
+        "it": {"name": "Psicologia→Gioco", "desc": "L'avversione alla perdita sposta le soglie di accettazione (teoria comportamentale)"},
+        "ru": {"name": "Психология→Игра", "desc": "Неприятие потерь меняет пороги принятия (поведенческая теория игр)"},
+        "ko": {"name": "심리→게임", "desc": "손실회피가 협상 수용 임계값 변화(행동게임이론)"},
+    },
+    "psychology_transport": {
+        "en": {"name": "Psychology→Transport", "desc": "Higher cognitive load amplifies speed-accident risk (driver distraction studies)"},
+        "fr": {"name": "Psycho→Transport", "desc": "La charge cognitive accroît le risque d'accident (études sur la distraction)"},
+        "de": {"name": "Psychologie→Verkehr", "desc": "Kognitive Last erhöht Unfallrisiko (Ablenkungsforschung)"},
+        "es": {"name": "Psicología→Transporte", "desc": "Mayor carga cognitiva amplifica el riesgo (estudios de distracción)"},
+        "ja": {"name": "心理→交通", "desc": "認知負荷上昇が速度事故リスクを拡大（運転注意散漫研究）"},
+        "pt": {"name": "Psicologia→Transporte", "desc": "Maior carga cognitiva amplia o risco (estudos de distração)"},
+        "it": {"name": "Psicologia→Trasporti", "desc": "Maggior carico cognitivo amplifica il rischio (studi sulla distrazione)"},
+        "ru": {"name": "Психология→Транспорт", "desc": "Рост когнитивной нагрузки повышает риск ДТП (исследования отвлечения)"},
+        "ko": {"name": "심리→교통", "desc": "인지부하 상승이 속도 사고위험 증폭(운전 산만 연구)"},
+    },
+    "signal_control": {
+        "en": {"name": "Signal→Control", "desc": "Filter SNR determines usable controller gain (noise-limited control)"},
+        "fr": {"name": "Signal→Contrôle", "desc": "Le SNR du filtrage détermine le gain utilisable (contrôle limité par le bruit)"},
+        "de": {"name": "Signal→Regelung", "desc": "Filter-SNR bestimmt nutzbare Verstärkung (rauschbegrenzte Regelung)"},
+        "es": {"name": "Señal→Control", "desc": "El SNR del filtro determina la ganancia útil (control limitado por ruido)"},
+        "ja": {"name": "信号→制御", "desc": "フィルタSN比が制御器の使用可能ゲインを決定（ノイズ制限制御）"},
+        "pt": {"name": "Sinal→Controle", "desc": "O SNR do filtro determina o ganho útil (controle limitado por ruído)"},
+        "it": {"name": "Segnale→Controllo", "desc": "L'SNR del filtro determina il guadagno utile (controllo limitato dal rumore)"},
+        "ru": {"name": "Сигнал→Управление", "desc": "С/Ш фильтра определяет допустимое усиление (управление при шуме)"},
+        "ko": {"name": "신호→제어", "desc": "필터 SNR이 제어기 사용가능 이득 결정(잡음 제한 제어)"},
+    },
+    "erosion_refugee": {
+        "en": {"name": "Geoscience→Society", "desc": "Worsening soil erosion drives displacement (environmental conflict studies)"},
+        "fr": {"name": "Géoscience→Société", "desc": "L'érosion aggravée pousse au déplacement (études sur les conflits environnementaux)"},
+        "de": {"name": "Geowissenschaft→Gesellschaft", "desc": "Verschärfte Bodenerosion treibt Vertreibung (Umweltkonfliktforschung)"},
+        "es": {"name": "Geociencia→Sociedad", "desc": "La erosión agravada impulsa el desplazamiento (estudios de conflicto ambiental)"},
+        "ja": {"name": "地学→社会", "desc": "土壌侵食悪化が避難を促進（環境紛争研究）"},
+        "pt": {"name": "Geociência→Sociedade", "desc": "A erosão agravada impulsiona o deslocamento (estudos de conflito ambiental)"},
+        "it": {"name": "Geoscienza→Società", "desc": "L'erosione aggravata spinge gli sfollamenti (studi sui conflitti ambientali)"},
+        "ru": {"name": "Геонаука→Общество", "desc": "Усиление эрозии почв ведёт к перемещению (исследования экоконфликтов)"},
+        "ko": {"name": "지구과학→사회", "desc": "토양침식 악화가 피난 촉진(환경분쟁 연구)"},
+    },
+    "material_structure": {
+        "en": {"name": "Materials→Structure", "desc": "Grain refinement raises structural yield criteria (material-structure codesign)"},
+        "fr": {"name": "Matériaux→Structure", "desc": "L'affinage du grain améliore le critère de limite élastique (conception intégrée)"},
+        "de": {"name": "Werkstoffe→Struktur", "desc": "Kornfeinung hebt Streckgrenzenkriterium (integriertes Design)"},
+        "es": {"name": "Materiales→Estructura", "desc": "El refinamiento del grano mejora el criterio de fluencia (diseño integrado)"},
+        "ja": {"name": "材料→構造", "desc": "結晶粒微細化が構造降伏判定を向上（材料-構造一体設計）"},
+        "pt": {"name": "Materiais→Estrutura", "desc": "O refino de grão melhora o critério de escoamento (projeto integrado)"},
+        "it": {"name": "Materiali→Struttura", "desc": "L'affinamento del grano migliora il criterio di snervamento (progettazione integrata)"},
+        "ru": {"name": "Материалы→Конструкция", "desc": "Измельчение зерна повышает критерий текучести (интегрированное проектирование)"},
+        "ko": {"name": "재료→구조", "desc": "결정립 미세화가 구조 항복 판정 향상(재료-구조 일체 설계)"},
+    },
+    "queue_transit": {
+        "en": {"name": "Operations→Transport", "desc": "Queue wait time determines transit headway policy (queueing service design)"},
+        "fr": {"name": "RO→Transport", "desc": "Le temps d'attente détermine la fréquence des bus (théorie des files)"},
+        "de": {"name": "OR→Verkehr", "desc": "Wartezeit bestimmt Bustaktstrategie (Warteschlangendesign)"},
+        "es": {"name": "IO→Transporte", "desc": "El tiempo de espera determina la frecuencia de buses (diseño de colas)"},
+        "ja": {"name": "オペレーションズ→交通", "desc": "待ち時間がバス発車戦略を決定（待ち行列サービス設計）"},
+        "pt": {"name": "PO→Transporte", "desc": "O tempo de espera determina a estratégia de partidas (design de filas)"},
+        "it": {"name": "RO→Trasporti", "desc": "Il tempo di attesa determina la strategia delle partenze (progettazione code)"},
+        "ru": {"name": "ИО→Транспорт", "desc": "Время ожидания определяет стратегию рейсов (теория очередей)"},
+        "ko": {"name": "경영과학→교통", "desc": "대기시간이 버스 배차 전략 결정(대기행렬 서비스 설계)"},
+    },
+    "climate_energy": {
+        "en": {"name": "Climate→Thermo", "desc": "Warming raises cold-sink temperature and lowers cycle efficiency (thermal impact on power)"},
+        "fr": {"name": "Climat→Thermo", "desc": "Le réchauffement élève la température froide et réduit le rendement (impact thermique)"},
+        "de": {"name": "Klima→Thermo", "desc": "Erwärmung hebt Kältequellentemperatur und senkt Wirkungsgrad (thermischer Einfluss)"},
+        "es": {"name": "Clima→Termo", "desc": "El calentamiento eleva la temperatura fría y reduce la eficiencia (impacto térmico)"},
+        "ja": {"name": "気候→熱力学", "desc": "温暖化が低温源温度を上げサイクル効率を低下（発電への熱影響）"},
+        "pt": {"name": "Clima→Termo", "desc": "O aquecimento eleva a temperatura fria e reduz a eficiência (impacto térmico)"},
+        "it": {"name": "Clima→Termo", "desc": "Il riscaldamento alza la temperatura fredda e riduce il rendimento (impatto termico)"},
+        "ru": {"name": "Климат→Термо", "desc": "Потепление повышает температуру холодного источника и снижает КПД (тепловое влияние)"},
+        "ko": {"name": "기후→열역학", "desc": "온난화가 저온원 온도 상승·사이클 효율 저하(발전 열영향)"},
+    },
+    "hohmann_rocket": {
+        "en": {"name": "Orbit→Propulsion", "desc": "Maneuver Δv determines propellant mass ratio (maneuver-propellant budget)"},
+        "fr": {"name": "Orbite→Propulsion", "desc": "Le Δv de manœuvre détermine le rapport de masse d'ergols (budget propergol)"},
+        "de": {"name": "Orbit→Antrieb", "desc": "Bahnänderungs-Δv bestimmt Treibstoffmassenverhältnis (Treibstoffbudget)"},
+        "es": {"name": "Órbita→Propulsión", "desc": "El Δv determina la relación de masa de propelente (presupuesto de propelente)"},
+        "ja": {"name": "軌道→推進", "desc": "軌道変更Δvが推進剤質量比を決定（軌道機動-推進剤予算）"},
+        "pt": {"name": "Órbita→Propulsão", "desc": "O Δv determina a razão de massa de propelente (orçamento de propelente)"},
+        "it": {"name": "Orbita→Propulsione", "desc": "Il Δv determina il rapporto di massa del propellente (budget propellente)"},
+        "ru": {"name": "Орбита→Двигатели", "desc": "Δv манёвра определяет массовое отношение топлива (бюджет топлива)"},
+        "ko": {"name": "궤도→추진", "desc": "기동 Δv가 추진제 질량비 결정(궤도기동-추진제 예산)"},
+    },
+    "entry_thermal": {
+        "en": {"name": "Orbit→Thermo", "desc": "Reentry heat-flux peak sets TPS temperature difference (thermal protection design)"},
+        "fr": {"name": "Orbite→Thermo", "desc": "Le pic de flux thermique fixe le ΔT du bouclier (conception de protection thermique)"},
+        "de": {"name": "Orbit→Thermo", "desc": "Wiedereintritts-Wärmestrom bestimmt TPS-Temperaturdifferenz (Hitzeschutzdesign)"},
+        "es": {"name": "Órbita→Termo", "desc": "El pico de flujo térmico fija el ΔT del escudo (diseño de protección térmica)"},
+        "ja": {"name": "軌道→熱力学", "desc": "再突入熱流束ピークが熱防護構造の温度差を決定（熱防護系設計）"},
+        "pt": {"name": "Órbita→Termo", "desc": "O pico de fluxo térmico define o ΔT do escudo (projeto de proteção térmica)"},
+        "it": {"name": "Orbita→Termo", "desc": "Il picco di flusso termico fissa il ΔT dello scudo (progettazione TPS)"},
+        "ru": {"name": "Орбита→Термо", "desc": "Пик теплового потока определяет ΔT теплозащиты (проектирование ТЗП)"},
+        "ko": {"name": "궤도→열역학", "desc": "재진입 열유속 피크가 열방어 구조 온도차 결정(열방어계 설계)"},
+    },
+    "rocket_mach": {
+        "en": {"name": "Orbit→Aero", "desc": "Rocket Δv corresponds to hypersonic flight regimes (propulsion-aero integration)"},
+        "fr": {"name": "Orbite→Aéro", "desc": "Le Δv de fusée correspond à des régimes hypersoniques (intégration propulsion-aéro)"},
+        "de": {"name": "Orbit→Aero", "desc": "Raketen-Δv entspricht Hyperschall-Regimen (Antrieb-Aero-Integration)"},
+        "es": {"name": "Órbita→Aero", "desc": "El Δv del cohete corresponde a regímenes hipersónicos (integración propulsión-aero)"},
+        "ja": {"name": "軌道→空力", "desc": "ロケットΔvが極超音速飛行条件に対応（推進-空力一体）"},
+        "pt": {"name": "Órbita→Aero", "desc": "O Δv do foguete corresponde a regimes hipersônicos (integração propulsão-aero)"},
+        "it": {"name": "Orbita→Aero", "desc": "Il Δv del razzo corrisponde a regimi ipersonici (integrazione propulsione-aero)"},
+        "ru": {"name": "Орбита→Аэро", "desc": "Δv ракеты соответствует гиперзвуковым режимам (интеграция двигатель-аэродинамика)"},
+        "ko": {"name": "궤도→공기역학", "desc": "로켓 Δv가 극초음속 비행 조건에 대응(추진-공력 통합)"},
+    },
+    "atmosphere_deorbit": {
+        "en": {"name": "Aero→Orbit", "desc": "Atmosphere density profile sets effective drag for orbital decay (atmosphere-decay)"},
+        "fr": {"name": "Aéro→Orbite", "desc": "Le profil de densité fixe la traînée effective de désorbitation (atmosphère-déclin)"},
+        "de": {"name": "Aero→Orbit", "desc": "Dichteprofil bestimmt effektiven Widerstand für Bahnabstieg (Atmosphäre-Abstieg)"},
+        "es": {"name": "Aero→Órbita", "desc": "El perfil de densidad fija la resistencia efectiva de decaimiento (atmósfera-decaimiento)"},
+        "ja": {"name": "空力→軌道", "desc": "大気密度プロファイルが軌道減衰の実効抵抗係数を決定（大気-軌道減衰）"},
+        "pt": {"name": "Aero→Órbita", "desc": "O perfil de densidade define o arrasto efetivo de decaimento (atmosfera-decaimento)"},
+        "it": {"name": "Aero→Orbita", "desc": "Il profilo di densità fissa la resistenza effettiva di decadimento (atmosfera-decadimento)"},
+        "ru": {"name": "Аэро→Орбита", "desc": "Профиль плотности определяет эффективное сопротивление схода (атмосфера-сход)"},
+        "ko": {"name": "공기역학→궤도", "desc": "대기밀도 프로파일이 궤도감쇠 유효항력계수 결정(대기-궤도감쇠)"},
+    },
+    "mach_entry": {
+        "en": {"name": "Aero→Orbit", "desc": "High Mach regimes correspond to reentry speeds (hypersonic reentry analysis)"},
+        "fr": {"name": "Aéro→Orbite", "desc": "Les régimes à Mach élevé correspondent aux vitesses de rentrée (analyse hypersonique)"},
+        "de": {"name": "Aero→Orbit", "desc": "Hohe Mach-Zahlen entsprechen Wiedereintrittsgeschwindigkeiten (Hyperschallanalyse)"},
+        "es": {"name": "Aero→Órbita", "desc": "Regímenes de alto Mach corresponden a velocidades de reentrada (análisis hipersónico)"},
+        "ja": {"name": "空力→軌道", "desc": "高マッハ条件が再突入速度に対応（極超音速再突入解析）"},
+        "pt": {"name": "Aero→Órbita", "desc": "Regimes de alto Mach correspondem a velocidades de reentrada (análise hipersônica)"},
+        "it": {"name": "Aero→Orbita", "desc": "Regimi ad alto Mach corrispondono a velocità di rientro (analisi ipersonica)"},
+        "ru": {"name": "Аэро→Орбита", "desc": "Высокие числа Маха соответствуют скоростям входа (гиперзвуковой анализ)"},
+        "ko": {"name": "공기역학→궤도", "desc": "고마하 조건이 재진입 속도에 대응(극초음속 재진입 해석)"},
+    },
+    "turbulence_heat": {
+        "en": {"name": "Fluid→Thermo", "desc": "Turbulence enhances convective heat transfer (Reynolds-Nusselt analogy)"},
+        "fr": {"name": "Fluide→Thermo", "desc": "La turbulence renforce la convection (analogie Reynolds-Nusselt)"},
+        "de": {"name": "Fluid→Thermo", "desc": "Turbulenz verstärkt konvektive Wärmeübertragung (Reynolds-Nusselt-Analogie)"},
+        "es": {"name": "Fluido→Termo", "desc": "La turbulencia mejora la convección (analogía Reynolds-Nusselt)"},
+        "ja": {"name": "流体→熱力学", "desc": "乱流が対流熱伝達を強化（レイノルズ-ヌセルト相似）"},
+        "pt": {"name": "Fluido→Termo", "desc": "A turbulência intensifica a convecção (analogia Reynolds-Nusselt)"},
+        "it": {"name": "Fluido→Termo", "desc": "La turbolenza intensifica la convezione (analogia Reynolds-Nusselt)"},
+        "ru": {"name": "Гидро→Термо", "desc": "Турбулентность усиливает конвективный теплообмен (аналогия Рейнольдса-Нуссельта)"},
+        "ko": {"name": "유체→열역학", "desc": "난류가 대류열전달 강화(레이놀즈-누셀트 유사)"},
+    },
+    "water_ecology": {
+        "en": {"name": "Fluid→Ecosystem", "desc": "Water supply determines ecological carrying capacity (water-ecology capacity)"},
+        "fr": {"name": "Fluide→Écosystème", "desc": "L'offre en eau détermine la capacité écologique (capacité eau-écologie)"},
+        "de": {"name": "Fluid→Ökosystem", "desc": "Wasserverfügbarkeit bestimmt ökologische Kapazität (Wasser-Öko-Kapazität)"},
+        "es": {"name": "Fluido→Ecosistema", "desc": "El suministro de agua determina la capacidad ecológica (capacidad agua-ecología)"},
+        "ja": {"name": "流体→生態", "desc": "水資源供給量が生態収容力を決定（水資源-生態容量）"},
+        "pt": {"name": "Fluido→Ecossistema", "desc": "A oferta de água determina a capacidade ecológica (capacidade água-ecologia)"},
+        "it": {"name": "Fluido→Ecosistema", "desc": "La disponibilità idrica determina la capacità ecologica (capacità acqua-ecologia)"},
+        "ru": {"name": "Гидро→Экосистема", "desc": "Водоснабжение определяет экологическую ёмкость (вода-экология)"},
+        "ko": {"name": "유체→생태계", "desc": "수자원 공급량이 생태 수용력 결정(수자원-생태용량)"},
+    },
+    "flow_structure": {
+        "en": {"name": "Fluid→Structure", "desc": "Dynamic pressure becomes structural design load (wind-structure check)"},
+        "fr": {"name": "Fluide→Structure", "desc": "La pression dynamique devient charge de conception (vérification vent-structure)"},
+        "de": {"name": "Fluid→Struktur", "desc": "Staudruck wird zur Strukturauslegungslast (Wind-Struktur-Prüfung)"},
+        "es": {"name": "Fluido→Estructura", "desc": "La presión dinámica se convierte en carga de diseño (verificación viento-estructura)"},
+        "ja": {"name": "流体→構造", "desc": "動圧荷重が構造設計荷重に変換（風圧-構造照査）"},
+        "pt": {"name": "Fluido→Estrutura", "desc": "A pressão dinâmica vira carga de projeto (verificação vento-estrutura)"},
+        "it": {"name": "Fluido→Struttura", "desc": "La pressione dinamica diventa carico di progetto (verifica vento-struttura)"},
+        "ru": {"name": "Гидро→Конструкция", "desc": "Скоростной напор переходит в расчётную нагрузку (ветер-конструкция)"},
+        "ko": {"name": "유체→구조", "desc": "동압 하중이 구조 설계하중으로 전환(풍압-구조 검토)"},
+    },
+    "headloss_pipe": {
+        "en": {"name": "Fluid→Operations", "desc": "Friction head loss determines pipe pressure-drop design (network hydraulics)"},
+        "fr": {"name": "Fluide→RO", "desc": "La perte de charge fixe le dimensionnement des conduites (hydraulique de réseau)"},
+        "de": {"name": "Fluid→OR", "desc": "Reibungsverlust bestimmt Rohrdruckabfall-Design (Netzhydraulik)"},
+        "es": {"name": "Fluido→IO", "desc": "La pérdida de carga fija el diseño de caída de presión (hidráulica de redes)"},
+        "ja": {"name": "流体→オペレーションズ", "desc": "沿程水頭損失が管路圧力降下設計を決定（管網水理設計）"},
+        "pt": {"name": "Fluido→PO", "desc": "A perda de carga define o projeto de queda de pressão (hidráulica de rede)"},
+        "it": {"name": "Fluido→RO", "desc": "La perdita di carico fissa il progetto della caduta di pressione (idraulica di rete)"},
+        "ru": {"name": "Гидро→ИО", "desc": "Потери напора определяют проектирование перепада давления (гидравлика сетей)"},
+        "ko": {"name": "유체→경영과학", "desc": "수두손실이 관로 압력강하 설계 결정(관망 수리설계)"},
+    },
+    "oscillator_signal": {
+        "en": {"name": "Circuit→Signal", "desc": "Oscillator amplitude serves as signal source strength (electronics-signal chain)"},
+        "fr": {"name": "Circuit→Signal", "desc": "L'amplitude d'oscillation sert d'intensité de source (chaîne électronique-signal)"},
+        "de": {"name": "Schaltung→Signal", "desc": "Oszillatoramplitude als Signalquellenstärke (Elektronik-Signal-Kette)"},
+        "es": {"name": "Circuito→Señal", "desc": "La amplitud del oscilador sirve de intensidad de fuente (cadena electrónica-señal)"},
+        "ja": {"name": "回路→信号", "desc": "発振回路振幅が信号源強度となる（電子-信号リンク）"},
+        "pt": {"name": "Circuito→Sinal", "desc": "A amplitude do oscilador serve de intensidade de fonte (cadeia eletrônica-sinal)"},
+        "it": {"name": "Circuito→Segnale", "desc": "L'ampiezza dell'oscillatore serve da intensità sorgente (catena elettronica-segnale)"},
+        "ru": {"name": "Цепь→Сигнал", "desc": "Амплитуда генератора служит мощностью источника (цепь электроника-сигнал)"},
+        "ko": {"name": "회로→신호", "desc": "발진회로 진폭이 신호원 세기로 작용(전자-신호 링크)"},
+    },
+    "rc_control": {
+        "en": {"name": "Circuit→Control", "desc": "RC circuit response determines plant gain (sensor-circuit control system)"},
+        "fr": {"name": "Circuit→Contrôle", "desc": "La réponse du circuit RC détermine le gain du système (capteur-contrôle)"},
+        "de": {"name": "Schaltung→Regelung", "desc": "RC-Antwort bestimmt Streckenverstärkung (Sensor-Regelkreis)"},
+        "es": {"name": "Circuito→Control", "desc": "La respuesta RC determina la ganancia de la planta (sensor-control)"},
+        "ja": {"name": "回路→制御", "desc": "RC回路応答が制御対象ゲインを決定（センサ回路-制御系）"},
+        "pt": {"name": "Circuito→Controle", "desc": "A resposta RC determina o ganho da planta (sensor-controle)"},
+        "it": {"name": "Circuito→Controllo", "desc": "La risposta RC determina il guadagno dell'impianto (sensore-controllo)"},
+        "ru": {"name": "Цепь→Управление", "desc": "Отклик RC-цепи определяет усиление объекта (датчик-управление)"},
+        "ko": {"name": "회로→제어", "desc": "RC 회로 응답이 플랜트 이득 결정(센서회로-제어계)"},
+    },
+    "filter_smoothing": {
+        "en": {"name": "Circuit→Signal", "desc": "Filter attenuation determines smoothing window needs (filter-signal smoothing)"},
+        "fr": {"name": "Circuit→Signal", "desc": "L'atténuation du filtre détermine la fenêtre de lissage (filtrage-lissage)"},
+        "de": {"name": "Schaltung→Signal", "desc": "Filterdämpfung bestimmt Glättungsfenster (Filter-Signal-Glättung)"},
+        "es": {"name": "Circuito→Señal", "desc": "La atenuación del filtro determina la ventana de suavizado (filtro-suavizado)"},
+        "ja": {"name": "回路→信号", "desc": "フィルタ減衰特性が平滑化窓の要件を決定（フィルタ-信号平滑化）"},
+        "pt": {"name": "Circuito→Sinal", "desc": "A atenuação do filtro determina a janela de suavização (filtro-suavização)"},
+        "it": {"name": "Circuito→Segnale", "desc": "L'attenuazione del filtro determina la finestra di livellamento (filtro-livellamento)"},
+        "ru": {"name": "Цепь→Сигнал", "desc": "Затухание фильтра определяет окно сглаживания (фильтр-сглаживание)"},
+        "ko": {"name": "회로→신호", "desc": "필터 감쇠특성이 평활 윈도우 요건 결정(필터-신호 평활)"},
+    },
+}
+
 if __name__ == "__main__":
     main()
+
+
