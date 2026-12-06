@@ -6,6 +6,28 @@
 
 ![ISCP 首页截图](screenshot.png)
 
+[![Download v1.0.0](https://img.shields.io/badge/Download-v1.0.0-blue)](https://github.com/zhang-dev-code/interdisciplinary-simulation-platform/releases/tag/v1.0.0)
+
+## ⬇️ 立即使用（免安装 · Windows 10/11 64 位）
+
+1. 打开 [Releases 页面](https://github.com/zhang-dev-code/interdisciplinary-simulation-platform/releases/tag/v1.0.0)
+2. 下载 `ISCP-Portable.exe` 和 `SimulationService.exe`，放同一文件夹
+3. 双击 `ISCP-Portable.exe` → SmartScreen 提示选「仍要运行」→ 防火墙选「允许」
+
+**无需安装 Python / Godot**。开发者源码运行方式见下文。
+
+---
+
+## 📖 Get Started (Portable, Windows 10/11 x64)
+
+1. Open the [Releases page](https://github.com/zhang-dev-code/interdisciplinary-simulation-platform/releases/tag/v1.0.0)
+2. Download `ISCP-Portable.exe` + `SimulationService.exe` into the same folder
+3. Double-click `ISCP-Portable.exe` → "Run anyway" on SmartScreen → "Allow" on firewall
+
+No Python/Godot required. Developer setup below.
+
+---
+
 ## ✨ 功能亮点
 
 - **28 学科 / 406 模型**：航天（GMAT 轨道 + NRLMSISE-00 大气）、气候、生态、流体、空气动力、电路、热力学、概率统计、网络科学、运筹学、化学、电磁学、光学、声学、结构力学、材料、控制、信号、量子、人口迁移、博弈论、经济学、社会学、交通、金融、地科、天文、心理学
